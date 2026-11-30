@@ -237,8 +237,11 @@ function planStreamRepair(data: unknown): StreamRepair {
     for (const line of lines) {
       const bare = line.text.replace(DIRECTION, ' ').split(/\s+/).filter(Boolean);
       if (bare.length === 0) continue;
-      // A tag that closes the line, like </calm>, belongs to it too.
-      const pattern = new RegExp(`${between}*${bare.map(escape).join(`${between}+`)}(?:\\s*${tag})*`);
+      // After its last word, a line keeps closing tags, like </calm>, and the tags the
+      // log ends it with. Any other tag there opens the next line, if there is one.
+      const ending = line.text.slice(line.text.lastIndexOf(bare[bare.length - 1]) + bare[bare.length - 1].length).match(DIRECTION) ?? [];
+      const own = line === lines[lines.length - 1] ? tag : `(?:${[String.raw`<\/[A-Za-z][^<>\n]{0,39}>`, ...ending.map(escape)].join('|')})`;
+      const pattern = new RegExp(`${between}*${bare.map(escape).join(`${between}+`)}(?:\\s*${own})*`);
       const match = pattern.exec(streamed.slice(cursor));
       if (!match) {
         linesUnmatched++;
@@ -246,10 +249,16 @@ function planStreamRepair(data: unknown): StreamRepair {
       }
       cursor += match.index + match[0].length;
       const words = match[0].trim();
-      const hasDirection = (value: string) => value.search(DIRECTION) >= 0;
-      if (hasDirection(line.text) && !hasDirection(words)) {
+      // Tag by tag, since a line can have one that was sent and one that was not.
+      const sentTags: string[] = words.match(DIRECTION) ?? [];
+      const dropped = (line.text.match(DIRECTION) ?? []).filter(logged => {
+        const at = sentTags.indexOf(logged);
+        if (at >= 0) sentTags.splice(at, 1);
+        return at < 0 && !logged.startsWith('</');
+      });
+      if (dropped.length > 0) {
         directionsDropped++;
-        if (line.chunks[0]) droppedTags.set(line.chunks[0], (line.text.match(DIRECTION) ?? []).filter(tag => !tag.startsWith('</')));
+        if (line.chunks[0]) droppedTags.set(line.chunks[0], dropped);
       }
       line.chunks.forEach((chunk, k) => sent.set(chunk, k === 0 ? words : ''));
     }
