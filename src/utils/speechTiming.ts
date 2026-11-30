@@ -9,7 +9,9 @@
  * first word instead:
  *
  * - the user's speech: "start of speech offset (ms)" and "end of speech offset
- *   (ms)", measured from the start of the call (the earliest root span);
+ *   (ms)", measured from the start of the call (the earliest root span). In some
+ *   sessions that count runs seconds ahead or behind, so each one is checked
+ *   against the clock times of its own span (see placeUserSpeech);
  * - each stretch of agent voice: its span's start plus "time to first audio (ms)",
  *   lasting "audio duration (ms)", spoken by the span's "agent".
  */
@@ -53,10 +55,20 @@ interface Line {
   chunks: object[];
 }
 
+/** A stretch of the user's speech, timed twice: on the call's own count, and on the clock. */
+interface UserSpeech {
+  /** In ms from the start of the call; after placeUserSpeech, since the epoch. */
+  start: number;
+  end: number;
+  /** Its span, in ms since the epoch. NaN when the session does not say. */
+  clockStart: number;
+  clockEnd: number;
+}
+
 interface Turn {
   start: number;
-  /** The user's speech, ms from the start of the call; a pause can split it in two. */
-  vads: { start: number; end: number }[];
+  /** The user's speech, in ms since the epoch once placed; a pause can split it in two. */
+  vads: UserSpeech[];
   voices: Voice[];
   lines: Line[];
 }
@@ -86,7 +98,12 @@ function readTurn(info: Record<string, any>): Turn | null {
 
   const vads = children
     .filter(c => typeof c?.attributes?.['start of speech offset (ms)'] === 'number')
-    .map(c => ({ start: c.attributes['start of speech offset (ms)'], end: Number(c.attributes['end of speech offset (ms)']) }))
+    .map(c => ({
+      start: c.attributes['start of speech offset (ms)'],
+      end: Number(c.attributes['end of speech offset (ms)']),
+      clockStart: time(c.startTime),
+      clockEnd: time(c.endTime),
+    }))
     .sort((a, b) => a.start - b.start);
 
   const voices: Voice[] = children
@@ -116,6 +133,47 @@ function readTurn(info: Record<string, any>): Turn | null {
   return { start, vads, voices, lines };
 }
 
+/** How far apart two times for the same moment can be and still agree. */
+const AGREE_MS = 500;
+
+/**
+ * Puts the user's speech on the clock, where the agent's already is. Its offsets
+ * count from the start of the call, but that count can be seconds out, for the
+ * whole call or part of it, and a span's own start or end is sometimes wrong too.
+ * So each stretch is placed by whichever of its times agree: with the rest of the
+ * call, with each other, or with the stretches beside it. When none do, it covers
+ * everywhere its times say it could be, so no sound there is taken for noise.
+ */
+function placeUserSpeech(turns: Turn[]): void {
+  const vads = turns.flatMap(t => t.vads).sort((a, b) => a.start - b.start);
+  // Where each time puts the start of the call.
+  const told = vads.map(v => [v.clockStart - v.start, v.clockEnd - v.end].filter(t => !isNaN(t)));
+  const all = told.flat().sort((a, b) => a - b);
+  const usual = all.length > 0 ? all[Math.floor(all.length / 2)] : Math.min(...turns.map(t => t.start));
+  const agrees = (a: number, b: number) => Math.abs(a - b) <= AGREE_MS;
+
+  const settled = told.map(times => {
+    if (times.length === 0 || times.some(t => agrees(t, usual))) return usual;
+    return times.length === 2 && agrees(times[0], times[1]) ? (times[0] + times[1]) / 2 : null;
+  });
+  const placed = settled.map((callStart, i) => {
+    if (callStart !== null) return callStart;
+    const beside = [settled.slice(0, i).findLast(t => t !== null), settled.slice(i + 1).find(t => t !== null)];
+    return beside.find(t => typeof t === 'number' && told[i].some(own => agrees(own, t))) ?? null;
+  });
+
+  vads.forEach((vad, i) => {
+    const callStart = placed[i];
+    if (typeof callStart === 'number') {
+      vad.start += callStart;
+      vad.end += callStart;
+    } else {
+      vad.start = Math.min(...[usual + vad.start, vad.clockStart].filter(t => !isNaN(t)));
+      vad.end = Math.max(...[usual + vad.end, vad.clockEnd].filter(t => !isNaN(t)));
+    }
+  });
+}
+
 /** Gives each agent line the stretch of voice it was said in: its own agent's next one. */
 function voicesForLines(turn: Turn): Map<Voice, Line[]> {
   const byVoice = new Map<Voice, Line[]>();
@@ -127,7 +185,11 @@ function voicesForLines(turn: Turn): Map<Voice, Line[]> {
     const pool = own.length > 0 ? own : turn.voices;
     // More lines than voices ("Checking those details." and then the answer, in
     // one go) share the last one.
-    const voice = pool.find(v => !taken.has(v)) ?? pool[pool.length - 1];
+    const named = pool.find(v => !taken.has(v)) ?? pool[pool.length - 1];
+    // Around a transfer, a line can carry the next agent's name but be in the voice before it.
+    const voice = named && named.produced > line.at + 1000
+      ? (turn.voices.find(v => !taken.has(v) && v.produced <= line.at + 1000) ?? named)
+      : named;
     if (!voice) continue;
     taken.add(voice);
     byVoice.set(voice, [...(byVoice.get(voice) ?? []), line]);
@@ -155,8 +217,7 @@ export function readSpeechTiming(data: unknown): SpeechTiming | null {
   }));
   const stampedAtStart = startVotes > endVotes;
 
-  // The speech offsets count from the start of the call, not of their own turn.
-  const callStart = Math.min(...turns.map(t => t.start));
+  placeUserSpeech(turns);
   const starts = new Map<object, number>();
   const speech: CallSpeech = { user: [], agent: [] };
   const spoken: SpokenLine[] = [];
@@ -168,10 +229,11 @@ export function readSpeechTiming(data: unknown): SpeechTiming | null {
 
   turns.forEach((turn, t) => {
     turn.vads.forEach(vad => {
-      if (!isNaN(vad.end)) speech.user.push([callStart + vad.start, callStart + vad.end]);
+      if (!isNaN(vad.end)) speech.user.push([vad.start, vad.end]);
     });
     const said = turn.lines.find(line => line.role.toLowerCase() === 'user');
-    if (said && turn.vads.length > 0) mark(said, callStart + turn.vads[0].start);
+    // A line is stamped once it has been heard, so it cannot start any later than that.
+    if (said && turn.vads.length > 0) mark(said, Math.min(turn.vads[0].start, said.at));
     turn.voices.forEach(voice => speech.agent.push([voice.start, voice.start + voice.duration]));
 
     assigned[t].forEach((lines, voice) => {

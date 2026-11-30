@@ -19,6 +19,8 @@ const CLICK = 0.1;
 const BRIDGE = 0.3;
 /** How far a reply's expected start may be from the sound that begins it. */
 const SETTLE = 0.5;
+/** Sound this long is someone speaking, never a cough or a click. */
+const SPEECH = 1;
 
 const runsOf = new WeakMap<SoundActivity, [number, number][]>();
 
@@ -77,7 +79,11 @@ export function quietBefore(
   let end = runs[reply - 1][1];
   if (previous) {
     const said = runs.slice(0, reply).filter(([start]) => start >= (previous.from - SETTLE) / frame && start <= previous.to / frame);
-    if (said.length > 0) end = said[said.length - 1][1];
+    if (said.length > 0) {
+      end = said[said.length - 1][1];
+      // Speech in between means the session's times do not match what is heard.
+      if (runs.slice(0, reply).some(([from, to]) => from >= end && to - from >= SPEECH / frame)) return null;
+    }
   }
   return { from: end * frame, to: runs[reply][0] * frame };
 }
@@ -139,11 +145,14 @@ export function turnSilences(
     // The other side's last stretch of speech before the reply, placed in the recording.
     const other = side === 'user' ? 'agent' : 'user';
     const before = speech?.[other].filter(([from]) => from < event.spokenAt!).at(-1);
-    const previous = before && {
+    // If the side replying has spoken since, that is from an earlier turn, and this
+    // turn's speech is missing or timed wrong: go by the sound alone.
+    const since = before && speech?.[side].some(([from]) => from > before[1] && from < event.spokenAt! - SETTLE * 1000);
+    const previous = before && !since && {
       from: (before[0] - zeroMs) / 1000 + lead[other],
       to: (before[1] - zeroMs) / 1000 + lead[other],
     };
-    const quiet = quietBefore(activity, at, previous);
+    const quiet = quietBefore(activity, at, previous || undefined);
     if (!quiet) return;
     silences.set(turn, {
       seconds: quiet.to - quiet.from,
