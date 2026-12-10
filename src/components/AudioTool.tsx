@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import { useState, useRef, useEffect, useMemo, useCallback, Fragment } from 'react';
 import { AudioLines, ChevronDown, Play, Pause, Scissors, RotateCcw, Crosshair, Undo2, Hourglass, MapPin, Pencil, X, ZoomIn, ZoomOut, MessageSquareText } from 'lucide-react';
 import { decodeAudioFile, encodeAudio, waveformPeaks, formatClock, playbackUrl } from '../utils/audio';
 import type { AudioFormat } from '../utils/audio';
@@ -23,6 +23,8 @@ export interface AudioLine {
   text: string;
   /** Where it starts in the recording, in seconds, or null when it is not in it. */
   at: number | null;
+  /** The turn it belongs to, labelled where each turn begins. Left out to hide turns. */
+  turn?: number;
 }
 
 interface AudioToolProps {
@@ -52,6 +54,8 @@ interface AudioToolProps {
   onUndoLineUp?: () => void;
   /** The conversation, to read along with the recording. */
   lines?: AudioLine[];
+  /** The lines are pasted text with no times: shown to read, not to follow the audio. */
+  linesUntimed?: boolean;
   onLineJump?: (id: string) => void;
 }
 
@@ -66,7 +70,7 @@ function preciseClock(seconds: number): string {
   return `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
 }
 
-export function AudioTool({ initialFile, format, onFormatChange, onEncoderChange, seekTo, onAudioInfo, sessionOffset, linesStartJumps, listSilences, onMarkersChange, lineUpLabel, onLineUp, onUndoLineUp, lines, onLineJump }: AudioToolProps) {
+export function AudioTool({ initialFile, format, onFormatChange, onEncoderChange, seekTo, onAudioInfo, sessionOffset, linesStartJumps, listSilences, onMarkersChange, lineUpLabel, onLineUp, onUndoLineUp, lines, linesUntimed, onLineJump }: AudioToolProps) {
   const [open, setOpen] = useState(!!initialFile);
   const [buffer, setBuffer] = useState<AudioBuffer | null>(null);
   const [sourceName, setSourceName] = useState('');
@@ -795,23 +799,31 @@ export function AudioTool({ initialFile, format, onFormatChange, onEncoderChange
                 <div className="audio-lines">
                   <p className="trim-help audio-lines-summary">
                     <MessageSquareText className="btn-icon-sm" />
-                    Transcript. Click a line to go there, or select its text to copy it. The line at the cursor is lit.
+                    {linesUntimed
+                      ? "Transcript, as added. It isn't lined up with the recording, so lines don't follow the cursor. Select text to copy it."
+                      : 'Transcript. Click a line to go there, or select its text to copy it. The line at the cursor is lit.'}
                   </p>
                   <ol className="audio-line-list" ref={lineListRef}>
-                    {lines!.map(line => (
-                      <li key={line.id} data-line={line.id}>
+                    {lines!.map((line, i) => (
+                      <Fragment key={line.id}>
+                      {!!line.turn && line.turn !== lines![i - 1]?.turn && (
+                        <li className="audio-turn">
+                          <span className="turn-divider-label">Turn {line.turn}</span>
+                        </li>
+                      )}
+                      <li data-line={line.id}>
                         {/* Not a button, so the words can be selected and copied. A click
                             jumps there, unless it ended a selection. The time is the
                             keyboard way in. */}
                         <div
-                          className={`audio-line ${line.user ? 'user' : ''} ${activeLine === line.id ? 'active' : ''} ${line.at === null ? 'off' : ''}`}
-                          title={line.at === null ? 'Not in the recording' : undefined}
+                          className={`audio-line ${line.user ? 'user' : ''} ${activeLine === line.id ? 'active' : ''} ${line.at === null ? 'off' : ''} ${linesUntimed ? 'untimed' : ''}`}
+                          title={line.at === null && !linesUntimed ? 'Not in the recording' : undefined}
                           onClick={() => {
                             if (line.at === null || window.getSelection()?.toString()) return;
                             onLineJump?.(line.id);
                           }}
                         >
-                          <button
+                          {!linesUntimed && <button
                             type="button"
                             className="audio-line-at"
                             disabled={line.at === null}
@@ -822,13 +834,14 @@ export function AudioTool({ initialFile, format, onFormatChange, onEncoderChange
                             }}
                           >
                             {line.at !== null ? preciseClock(line.at) : '–'}
-                          </button>
+                          </button>}
                           <span className="audio-line-body">
                             <span className="audio-line-role">{line.role}</span>
                             <span className="audio-line-text">{line.text}</span>
                           </span>
                         </div>
                       </li>
+                      </Fragment>
                     ))}
                   </ol>
                 </div>
@@ -894,7 +907,8 @@ export function AudioTool({ initialFile, format, onFormatChange, onEncoderChange
                             {preciseClock(longest.from)}
                           </>
                         )}
-                        . Click one to hear it. Add the JSON to see who replied after each one.
+                        . Click one to hear it. Without the JSON the tool can't tell who broke each silence, so
+                        listen to each one to judge it.
                       </>
                     )}
                   </p>

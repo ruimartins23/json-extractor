@@ -135,6 +135,74 @@ function bestLead(activity: SoundActivity, from: number, to: number, score: (lea
   return { lead: from + best * activity.frame, score: scores[best], runnerUp };
 }
 
+/** Dips shorter than this inside speech are still speech: a quiet voice breaks up between syllables. */
+const JOIN = 0.5;
+/** Sound shorter than this on its own is a click, not speech. */
+const BLIP = 0.1;
+const joinedOf = new WeakMap<SoundActivity, SoundActivity>();
+
+/** The same sound with short dips filled and clicks dropped, so speech reads as whole stretches. */
+function joined(activity: SoundActivity): SoundActivity {
+  const cached = joinedOf.get(activity);
+  if (cached) return cached;
+  const { frame, loud } = activity;
+  const frames = loud.length;
+  const runs: [number, number][] = [];
+  for (let f = 0; f < frames; f++) {
+    if (!loud[f]) continue;
+    let end = f;
+    while (end < frames && loud[end]) end++;
+    const last = runs[runs.length - 1];
+    if (last && (f - last[1]) * frame < JOIN) last[1] = end;
+    else runs.push([f, end]);
+    f = end;
+  }
+  const out = new Uint8Array(frames);
+  let count = 0;
+  for (const [from, to] of runs) {
+    if ((to - from) * frame < BLIP) continue;
+    out.fill(1, from, to);
+    count += to - from;
+  }
+  const mean = frames > 0 ? count / frames : 0;
+  const prefix = new Float64Array(frames + 1);
+  for (let f = 0; f < frames; f++) prefix[f + 1] = prefix[f] + out[f] - mean;
+  const result = { frame, loud: out, prefix };
+  joinedOf.set(activity, result);
+  return result;
+}
+
+/**
+ * How closely who spoke when in the session follows the recording's sound with
+ * the call `lead` seconds in: 1 is the same pattern, 0 no likeness at all. The
+ * right position gave about 0.5 in recordings tried, chance ones well under 0.2.
+ * Counts only when most of the call falls inside the recording.
+ */
+function agreement(activity: SoundActivity, stretches: Stretch[], lead: number): number {
+  const { frame, loud } = activity;
+  const first = Math.min(...stretches.map(([from]) => from)) - 1;
+  const last = Math.max(...stretches.map(([, to]) => to)) + 1;
+  const from = Math.max(0, Math.round((first + lead) / frame));
+  const to = Math.min(loud.length, Math.round((last + lead) / frame));
+  if ((to - from) * frame < Math.min(last - first, 20)) return 0;
+  const said = new Uint8Array(to - from);
+  for (const [a, b] of stretches) {
+    said.fill(1, Math.max(0, Math.round((a + lead) / frame) - from), Math.max(0, Math.round((b + lead) / frame) - from));
+  }
+  let x = 0, y = 0, xy = 0;
+  for (let f = from; f < to; f++) {
+    x += said[f - from];
+    y += loud[f];
+    xy += said[f - from] * loud[f];
+  }
+  const n = to - from;
+  const spread = Math.sqrt(x * (n - x) * y * (n - y));
+  return spread > 0 ? (n * xy - x * y) / spread : 0;
+}
+
+/** Below this, a position the onsets picked is chance, not the call. */
+const AGREE = 0.2;
+
 /**
  * Finds the call inside the recording from the sound alone: the session's trace
  * says who was speaking when, and only one position puts all of that on the
@@ -152,19 +220,30 @@ function alignBySpeech(activity: SoundActivity, duration: number, session: Sessi
   const agentStarts = agent.map(([from]) => from);
   const first = Math.min(...agentStarts);
   const last = Math.max(...agent.map(([, to]) => to));
-  // Any position that leaves some of the call inside the recording.
-  const fit = bestLead(activity, -last, duration - first, lead => onsets(activity, agentStarts, lead));
-  // A clear winner, or nothing: a guess would send every jump to the wrong place.
-  if (fit.score <= 0 || (fit.runnerUp > 0 && fit.score < fit.runnerUp * 1.5)) return null;
-  const seconds = fit.lead;
+  // A quiet recording breaks speech into pieces whose edges hide where it starts,
+  // so when the sound as it is shows no clear position, it is tried with speech joined up.
+  let found: { seconds: number; sound: SoundActivity } | null = null;
+  for (const sound of [activity, joined(activity)]) {
+    // Any position that leaves some of the call inside the recording.
+    const fit = bestLead(sound, -last, duration - first, lead => onsets(sound, agentStarts, lead));
+    // A clear winner, or nothing: a guess would send every jump to the wrong place.
+    if (fit.score <= 0 || (fit.runnerUp > 0 && fit.score < fit.runnerUp * 1.5)) continue;
+    // With few stretches, one of chance's peaks can stand out too: the rest of the
+    // call has to agree with it as well.
+    if (agreement(joined(activity), [...agent, ...user], fit.lead) < AGREE) continue;
+    found = { seconds: fit.lead, sound };
+    break;
+  }
+  if (!found) return null;
+  const { seconds, sound } = found;
 
   // The user's voice is in the recording up to a few seconds sooner than the
   // call heard it: the agent's reply has to travel back before it is recorded.
   // Their logged stretches run on past the end of what they said, so they are
   // placed by where each one begins.
   const starts = user.map(([from]) => from);
-  const userFit = starts.length > 0 ? bestLead(activity, seconds - 3, seconds + 0.5, lead => onsets(activity, starts, lead)) : null;
-  const userSeconds = userFit && userFit.score > onsets(activity, starts, seconds) ? userFit.lead : seconds;
+  const userFit = starts.length > 0 ? bestLead(sound, seconds - 3, seconds + 0.5, lead => onsets(sound, starts, lead)) : null;
+  const userSeconds = userFit && userFit.score > onsets(sound, starts, seconds) ? userFit.lead : seconds;
   return { seconds, userSeconds, method: 'speech' };
 }
 

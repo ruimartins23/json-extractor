@@ -1,12 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import { ClipboardPaste, FileJson, Upload } from 'lucide-react';
+import { ClipboardPaste, FileJson, MessageSquareText, Upload, X } from 'lucide-react';
 import { isMac } from '../utils/platform';
+import { parsePastedTranscript } from '../utils/pastedTranscript';
+import type { PastedLine } from '../utils/pastedTranscript';
 
 interface AddSessionCardProps {
   /** How the JSON will be read, as chosen on the first page. */
   readAs: string;
   /** Reads the parsed JSON; returns a reason it was not opened, or null when it was. */
   onAddJson: (json: unknown) => string | null;
+  /** A transcript as text, one speaker per line, shown with the recording until the JSON comes. */
+  onAddTranscript: (lines: PastedLine[], name: string) => void;
+  /** The transcript added so far, if any. */
+  transcript: { name: string; lines: number; turns: number } | null;
+  onRemoveTranscript: () => void;
   onReset: () => void;
 }
 
@@ -17,18 +24,33 @@ const shortcutHint = isMac ? '⌘ + Enter' : 'Ctrl + Enter';
  * can be added here at any point; the page then becomes the full session view,
  * with the recording, its trim and the export fields left as they are.
  */
-export function AddSessionCard({ readAs, onAddJson, onReset }: AddSessionCardProps) {
+export function AddSessionCard({ readAs, onAddJson, onAddTranscript, transcript, onRemoveTranscript, onReset }: AddSessionCardProps) {
   const [pasted, setPasted] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const readText = (text: string) => {
+  /** The JSON if it reads as JSON, otherwise a transcript with a speaker on each line. */
+  const readText = (text: string, name = 'Pasted transcript') => {
+    let json: unknown;
     try {
-      setError(onAddJson(JSON.parse(text)));
+      json = JSON.parse(text);
     } catch (err) {
-      setError(`That is not valid JSON. ${err instanceof Error ? err.message : String(err)}`);
+      if (/^\s*[[{]/.test(text)) {
+        setError(`That is not valid JSON. ${err instanceof Error ? err.message : String(err)}`);
+        return;
+      }
+      const lines = parsePastedTranscript(text);
+      if (!lines) {
+        setError('That is neither the JSON nor a transcript. A transcript needs who spoke at the start of each line, like "User: Hi" and "Agent: Hello".');
+        return;
+      }
+      setError(null);
+      setPasted('');
+      onAddTranscript(lines, name);
+      return;
     }
+    setError(onAddJson(json));
   };
 
   const readFile = (file: File) => {
@@ -40,7 +62,7 @@ export function AddSessionCard({ readAs, onAddJson, onReset }: AddSessionCardPro
       );
       return;
     }
-    file.text().then(readText, () => setError('That file could not be read.'));
+    file.text().then(text => readText(text, file.name), () => setError('That file could not be read.'));
   };
 
   // Like the first page, a JSON file can be dropped anywhere.
@@ -86,7 +108,7 @@ export function AddSessionCard({ readAs, onAddJson, onReset }: AddSessionCardPro
       <div className="session-header-top">
         <h2 className="timeline-title">
           <FileJson className="timeline-title-icon" />
-          Add the session JSON
+          Add the session JSON or transcript
         </h2>
         <button onClick={onReset} className="btn-secondary header-reset">
           Start over
@@ -98,6 +120,24 @@ export function AddSessionCard({ readAs, onAddJson, onReset }: AddSessionCardPro
         you have it and the timeline opens here, with the recording kept just as it is. It will be
         read as <strong>{readAs}</strong>, as chosen on the first page.
       </p>
+      <p className="add-session-hint">
+        No JSON? Add the transcript instead, as a .txt file or pasted, with who spoke at the start of
+        each line (<code>User: …</code>, <code>Agent: …</code>). It shows under the audio with its turns,
+        next to the recording's silences.
+      </p>
+
+      {transcript && (
+        <div className="add-session-transcript">
+          <MessageSquareText className="btn-icon-sm" />
+          <span>
+            <strong>{transcript.name}</strong>: {transcript.lines} lines, {transcript.turns}{' '}
+            {transcript.turns === 1 ? 'turn' : 'turns'}. Adding another replaces it.
+          </span>
+          <button className="link-btn" onClick={onRemoveTranscript}>
+            <X className="btn-icon-sm" /> Remove
+          </button>
+        </div>
+      )}
 
       <div className="add-session-pick">
         <button className="btn-primary" onClick={() => inputRef.current?.click()}>
@@ -120,7 +160,7 @@ export function AddSessionCard({ readAs, onAddJson, onReset }: AddSessionCardPro
 
       <textarea
         className="paste-textarea add-session-paste"
-        placeholder="Paste your raw JSON content here..."
+        placeholder="Paste the raw JSON or the transcript here..."
         value={pasted}
         onChange={e => setPasted(e.target.value)}
         onKeyDown={e => {
@@ -141,7 +181,7 @@ export function AddSessionCard({ readAs, onAddJson, onReset }: AddSessionCardPro
         <div className="drop-overlay">
           <div className="drop-overlay-inner">
             <Upload className="drop-overlay-icon" />
-            <span>Drop the JSON anywhere</span>
+            <span>Drop the JSON or transcript anywhere</span>
           </div>
         </div>
       )}

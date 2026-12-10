@@ -489,6 +489,39 @@ input, textarea, select {
   margin-top: 0.9rem;
 }
 
+.add-session-hint code {
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  color: var(--foreground);
+}
+
+/* The transcript already added, while the JSON is still to come. */
+.add-session-transcript {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-bottom: 1rem;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid var(--border-glass);
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
+.add-session-transcript strong {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.add-session-transcript .link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  margin-left: auto;
+}
+
 /* ---------- Announcement banner ---------- */
 
 .announcement {
@@ -4132,6 +4165,22 @@ html { scroll-behavior: smooth; }
 
 .audio-line.user .audio-line-role { color: var(--primary); }
 
+/* Where each turn begins, labelled as on the timeline. */
+.audio-turn {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.5rem 0.6rem 0.15rem;
+  user-select: none;
+}
+
+.audio-turn::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border-glass);
+}
+
 /* The wave scrolls sideways once zoomed in; the padding keeps the edge handles whole. */
 .audio-scroll {
   overflow-x: auto;
@@ -4305,6 +4354,11 @@ html { scroll-behavior: smooth; }
 .audio-silence-length {
   color: var(--foreground);
   font-weight: 600;
+}
+
+/* A pasted transcript has no times, so the line is plain text, not a way to move the cursor. */
+.audio-line.untimed {
+  cursor: text;
 }
 
 /* ---------- CN-Timing suggestion ---------- */

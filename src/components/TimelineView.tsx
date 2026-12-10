@@ -12,6 +12,7 @@ import { ScenarioCheck } from './ScenarioCheck';
 import { AddSessionCard } from './AddSessionCard';
 import { CnTimingCard } from './CnTimingCard';
 import { suggestCnTiming } from '../utils/cnTiming';
+import type { PastedLine } from '../utils/pastedTranscript';
 import { AudioTool } from './AudioTool';
 import type { AudioMarker } from './AudioTool';
 import type { AudioFormat } from '../utils/audio';
@@ -347,6 +348,9 @@ export function TimelineView({
   const [showFunctions, setShowFunctions] = useState(true);
   const [showTransfers, setShowTransfers] = useState(true);
   const [showTurns, setShowTurns] = useState(true);
+  // With only the recording: a transcript added as text, to read along.
+  const [pasted, setPasted] = useState<{ name: string; lines: PastedLine[] } | null>(null);
+  const pastedTurns = pasted ? Math.max(0, ...pasted.lines.map(line => line.turn)) : 0;
   const [searchQuery, setSearchQuery] = useState('');
   const [expandSignal, setExpandSignal] = useState({ version: 0, open: false });
   const [reviewStatus, setReviewStatus] = useState<Record<string, ReviewStatus>>({});
@@ -541,6 +545,19 @@ export function TimelineView({
 
   // The conversation beside the wave, each line where it starts in the recording.
   const audioLines = useMemo(() => {
+    // A transcript added as text has no times: it is there to read along.
+    if (audioOnly) {
+      return (pasted?.lines ?? []).map((line, i) => ({
+        id: `p${i}`,
+        role: line.role,
+        user: line.user,
+        text: line.text,
+        at: null,
+        turn: showTurns ? line.turn : undefined,
+        offset: null,
+        label: '',
+      }));
+    }
     if (!audioSync || sessionStartMs === null) return [];
     return data.events.flatMap((event, i) => {
       const text = event.type === 'message' ? (event.messageContent ?? '').trim() : '';
@@ -556,11 +573,12 @@ export function TimelineView({
         user,
         text,
         at: at !== null && at >= 0 && at <= audioSync.duration ? at : null,
+        turn: showTurns ? turns.turnOf[i] : undefined,
         offset,
         label: isNaN(stamped) ? '' : formatOffset(stamped - sessionStartMs),
       }];
     });
-  }, [data.events, audioSync, sessionStartMs]);
+  }, [data.events, audioSync, sessionStartMs, showTurns, turns, audioOnly, pasted]);
   const jumpToLine = useCallback((id: string) => {
     const line = audioLines.find(l => l.id === id);
     if (line && line.offset !== null) seekAudio(line.offset, line.user ? 'user' : 'agent', line.label);
@@ -629,6 +647,9 @@ export function TimelineView({
         <AddSessionCard
           readAs={`${MODE_LABELS[data.agentType] ?? data.agentType}${scenario ? `, scenario ${scenario.num} (${scenario.gender})` : ''}`}
           onAddJson={json => onAddJson?.(json) ?? null}
+          onAddTranscript={(lines, name) => setPasted({ name, lines })}
+          transcript={pasted && { name: pasted.name, lines: pasted.lines.length, turns: pastedTurns }}
+          onRemoveTranscript={() => setPasted(null)}
           onReset={onReset}
         />
       ) : (
@@ -806,6 +827,7 @@ export function TimelineView({
         onLineUp={lineUpHere}
         onUndoLineUp={undoLineUp}
         lines={audioLines}
+        linesUntimed={audioOnly}
         onLineJump={jumpToLine}
       />
 
